@@ -127,6 +127,7 @@
     const STORAGE_TEMPLATES = 'sogyeonse_templates_v5';
     const STORAGE_COMPANY = 'sogyeonse_company_v5';
     const STORAGE_MACROS = 'sogyeonse_macros_v5';
+    const STORAGE_MACROS_SYNCED = 'sogyeonse_macros_synced_v1';
 
     const DEFAULT_SPECIAL_NOTE = '본 소견서는 방문 일자로부터 14일간의 세대내 누수 원인을 입증하는데 유효합니다. 공용부위나 복합누수 원인에 경우 모든 내용을 기입하지 않을 수 있습니다.';
 
@@ -261,6 +262,32 @@
         await sb.from('templates').delete().eq('id', id);
       }
     };
+
+    /* DB: Macros (전체 공유, 1개 행) */
+    const dbMacros = {
+      async load() {
+        if (!sb) return null;
+        const { data, error } = await sb.from('macros').select('data').eq('id', 1).maybeSingle();
+        if (error) return null;
+        return (data && data.data) || {};
+      },
+      async save(macros) {
+        if (!sb) return;
+        await sb.from('macros').upsert({ id: 1, data: macros, updated_at: new Date().toISOString() });
+      }
+    };
+
+    /* 카테고리별 매크로 병합 (중복 제거, 기존 데이터 유지) */
+    function mergeMacros(base, extra) {
+      const out = {};
+      const cats = new Set([...Object.keys(base || {}), ...Object.keys(extra || {})]);
+      for (const cat of cats) {
+        const a = (base || {})[cat] || [];
+        const b = (extra || {})[cat] || [];
+        out[cat] = [...a, ...b.filter(m => !a.includes(m))];
+      }
+      return out;
+    }
 
     const DEFAULT_MACROS = {
       leakCause: [
@@ -900,6 +927,7 @@
       const [scale, setScale] = useState(() => Number(localStorage.getItem(STORAGE_SCALE)) || 65);
       const [macros, setMacros] = useState(() => loadJSON(STORAGE_MACROS, { ...DEFAULT_MACROS }));
       const [saving, setSaving] = useState(false);
+      const macrosReady = useRef(false);
 
       // On mount: load company from Supabase (or fallback to JSON file)
       useEffect(() => {
@@ -925,6 +953,28 @@
         })();
       }, []);
 
+      // On mount: load macros from Supabase (기존 로컬 매크로는 최초 1회 DB로 병합)
+      useEffect(() => {
+        (async () => {
+          if (!sb) return;
+          const dbM = await dbMacros.load();
+          if (dbM === null) return; // 테이블 없음/오류 → 로컬 모드 유지
+          let next = dbM;
+          const local = loadJSON(STORAGE_MACROS, null);
+          if (!localStorage.getItem(STORAGE_MACROS_SYNCED) && local) {
+            next = mergeMacros(dbM, local);
+            await dbMacros.save(next);
+          }
+          if (Object.keys(next).length === 0) {
+            next = { ...DEFAULT_MACROS };
+            await dbMacros.save(next);
+          }
+          localStorage.setItem(STORAGE_MACROS_SYNCED, '1');
+          setMacros(next);
+          macrosReady.current = true;
+        })();
+      }, []);
+
       // Auto-save to localStorage always
       useEffect(() => { saveJSON(STORAGE_DATA, data); }, [data]);
       useEffect(() => { saveJSON(STORAGE_COMPANY, company); }, [company]);
@@ -943,6 +993,15 @@
         }, 2000);
         return () => clearTimeout(companyTimer.current);
       }, [company, logoUrl, stampUrl]);
+
+      // Save macros to Supabase with debounce
+      const macrosTimer = useRef(null);
+      useEffect(() => {
+        if (!sb || !macrosReady.current) return;
+        if (macrosTimer.current) clearTimeout(macrosTimer.current);
+        macrosTimer.current = setTimeout(() => { dbMacros.save(macros); }, 1000);
+        return () => clearTimeout(macrosTimer.current);
+      }, [macros]);
 
       // Save document to Supabase
       const handleSaveDoc = async () => {

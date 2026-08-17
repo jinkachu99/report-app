@@ -47,6 +47,22 @@ create table templates (
   created_at timestamptz default now()
 );
 
+-- 4) 매크로 - 전체 공유, 1개 행만 유지
+--    (기존 DB에는 이 블록만 복사해서 실행하면 됩니다)
+create table if not exists macros (
+  id int primary key default 1 check (id = 1),
+  data jsonb not null default '{}',
+  updated_at timestamptz default now()
+);
+
+insert into macros (id, data) values (1, '{}') on conflict (id) do nothing;
+
+alter table macros enable row level security;
+
+create policy "공개 읽기" on macros for select using (true);
+create policy "공개 생성" on macros for insert with check (true);
+create policy "공개 수정" on macros for update using (true);
+
 -- ============================================
 -- RLS (Row Level Security) 정책
 -- 같은 서버 사용자끼리 모든 데이터 공유
